@@ -19,8 +19,8 @@ Tested on LMS 9.x against **HQPlayer Embedded 6** feeding an NAA endpoint.
 | **No extra audio hop** | HQPlayer fetches the music itself — no buffer, helper or UPnP hop in between | Nothing |
 | **Your library, bit-perfect** | FLAC, WAV, AIFF, DSF/DFF, WavPack, MP3 and Ogg go over as the original file, including native DSD | Nothing |
 | **Everything else plays too** | ALAC, AAC and M4A are converted by LMS on the way out | Nothing |
-| **Streaming at full rate** | Qobuz and Tidal are fetched by HQPlayer straight from the service; Deezer and radio go through LMS | The matching service plugin |
-| **Gapless** | Library and direct streaming hand the next track over early, so HQPlayer makes the join itself | Nothing |
+| **Streaming at full rate** | Qobuz and Tidal at CD quality are fetched by HQPlayer straight from the service; Tidal Hi-Res, Deezer and radio go through LMS | The matching service plugin |
+| **Gapless** | Library, direct streaming and streams through LMS hand the next track over early, so HQPlayer makes the join itself | Nothing |
 | **ReplayGain everywhere** | Library *and* streaming normalised using exactly the figure LMS worked out | Replay gain not set to Off |
 | **Artwork on the endpoint** | Cover art reaches HQPlayer and its display, from your library or a service, served by LMS on your network at up to 600x600, and stays with its own track across a gapless hand-over | Nothing |
 | **Volume, both ways** | The LMS slider moves HQPlayer, and HQPlayer's own volume moves the slider | Nothing |
@@ -179,12 +179,13 @@ The plugin picks the route per track. You don't configure any of this.
 |---|---|---|
 | Library file HQPlayer can decode | The original file, byte for byte — nothing re-encoded | Yes, pre-queued |
 | Library ALAC / AAC / M4A | LMS converts to FLAC and the plugin serves it on a route of its own | Yes, pre-queued |
-| **Qobuz, Tidal** | The service's own URL, handed straight over — LMS stays out of the audio path | Yes, pre-queued |
-| **Deezer, internet radio** | Through LMS on a plain path of its own, FLAC first so usually no transcoding | Next track loads at the end |
+| **Qobuz, Tidal at CD quality** | The service's own URL, handed straight over — LMS stays out of the audio path | Yes, pre-queued |
+| **Tidal Hi-Res, Deezer** | Through LMS on a plain path of its own, as FLAC. HQPlayer cannot decode Tidal's Hi-Res stream, so LMS converts it first | Yes, pre-queued once the track has fully arrived |
+| **Internet radio** | Through LMS on a plain path of its own, FLAC first so usually no transcoding | Next track loads at the end |
 
 Everything is addressed by URL, so nothing about your files needs to match between the two machines.
 
-Where a track is pre-queued, HQPlayer has the next one in its own playlist before the current ends and makes the join itself. A pre-queue HQPlayer is slow to acknowledge, or turns down outright, still reaches the next track — the bridge falls back to a normal load rather than losing it, and a stop at HQPlayer's own front end is told apart from the playlist simply running out. On the last route the next track loads when the current one finishes — about half a second, against roughly a second and a half of audio already in flight, so nothing is heard.
+Where a track is pre-queued, HQPlayer has the next one in its own playlist before the current ends and makes the join itself. A pre-queue HQPlayer is slow to acknowledge, or turns down outright, still reaches the next track — the bridge falls back to a normal load rather than losing it, and a stop at HQPlayer's own front end is told apart from the playlist simply running out. On the radio route the next track loads when the current one finishes — about half a second, against roughly a second and a half of audio already in flight, so nothing is heard.
 
 **ReplayGain** is sent with the track, exactly as LMS calculated it — nothing scaled or trimmed, and a *boost* goes through in full. This covers streaming, where there are no tags, and beats letting HQPlayer read library tags itself, which it does at the moment playback starts and so misses the first tracks of a fresh album. LMS's choice between album and track gain is the one you get. A track LMS has no figure for is left completely alone. If you have HQPlayer's **convolution gain compensation** set, that applies on top — deliberately not cancelled out.
 

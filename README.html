@@ -116,7 +116,7 @@
   <h1>HQPlayer Bridge — LMS Plugin</h1>
   <p class="tagline">A plugin for <strong>Lyrion Music Server</strong> that presents each <strong>HQPlayer</strong> instance on your network as a native LMS player. Play to it, pause, seek, set its volume and see its artwork from Material or any control point, while HQPlayer does the upsampling, filtering and modulation exactly as it always has.</p>
   <div class="badges">
-    <span class="badge accent">v1.0.40</span>
+    <span class="badge accent">v1.0.54</span>
     <span class="badge">LMS 8.0.0+</span>
     <span class="badge">HQPlayer Embedded 6</span>
     <span class="badge">No extra audio hop</span>
@@ -136,8 +136,8 @@
 <div class="card"><h4>No extra audio hop</h4><p>HQPlayer fetches the music itself — no buffer, helper or UPnP hop in between</p><span class="needs">Needs: nothing</span></div>
 <div class="card"><h4>Your library, bit-perfect</h4><p>FLAC, WAV, AIFF, DSF/DFF, WavPack, MP3 and Ogg go over as the original file, including native DSD</p><span class="needs">Needs: nothing</span></div>
 <div class="card"><h4>Everything else plays too</h4><p>ALAC, AAC and M4A are converted by LMS on the way out</p><span class="needs">Needs: nothing</span></div>
-<div class="card"><h4>Streaming at full rate</h4><p>Qobuz and Tidal are fetched by HQPlayer straight from the service; Deezer and radio go through LMS</p><span class="needs">Needs: The matching service plugin</span></div>
-<div class="card"><h4>Gapless</h4><p>Library and direct streaming hand the next track over early, so HQPlayer makes the join itself</p><span class="needs">Needs: nothing</span></div>
+<div class="card"><h4>Streaming at full rate</h4><p>Qobuz and Tidal at CD quality are fetched by HQPlayer straight from the service; Tidal Hi-Res, Deezer and radio go through LMS</p><span class="needs">Needs: The matching service plugin</span></div>
+<div class="card"><h4>Gapless</h4><p>Library, direct streaming and streams through LMS hand the next track over early, so HQPlayer makes the join itself</p><span class="needs">Needs: nothing</span></div>
 <div class="card"><h4>ReplayGain everywhere</h4><p>Library <em>and</em> streaming normalised using exactly the figure LMS worked out</p><span class="needs">Needs: Replay gain not set to Off</span></div>
 <div class="card"><h4>Artwork on the endpoint</h4><p>Cover art reaches HQPlayer and its display, from your library or a service, served by LMS on your network at up to 600x600, and stays with its own track across a gapless hand-over</p><span class="needs">Needs: nothing</span></div>
 <div class="card"><h4>Volume, both ways</h4><p>The LMS slider moves HQPlayer, and HQPlayer's own volume moves the slider</p><span class="needs">Needs: nothing</span></div>
@@ -265,11 +265,12 @@ sudo systemctl restart lyrionmusicserver</code></pre>
 <tbody>
 <tr><td>Library file HQPlayer can decode</td><td>The original file, byte for byte — nothing re-encoded</td><td>Yes, pre-queued</td></tr>
 <tr><td>Library ALAC / AAC / M4A</td><td>LMS converts to FLAC and the plugin serves it on a route of its own</td><td>Yes, pre-queued</td></tr>
-<tr><td><strong>Qobuz, Tidal</strong></td><td>The service's own URL, handed straight over — LMS stays out of the audio path</td><td>Yes, pre-queued</td></tr>
-<tr><td><strong>Deezer, internet radio</strong></td><td>Through LMS on a plain path of its own, FLAC first so usually no transcoding</td><td>Next track loads at the end</td></tr>
+<tr><td><strong>Qobuz, Tidal at CD quality</strong></td><td>The service's own URL, handed straight over — LMS stays out of the audio path</td><td>Yes, pre-queued</td></tr>
+<tr><td><strong>Tidal Hi-Res, Deezer</strong></td><td>Through LMS on a plain path of its own, as FLAC. HQPlayer cannot decode Tidal's Hi-Res stream, so LMS converts it first</td><td>Yes, pre-queued once the track has fully arrived</td></tr>
+<tr><td><strong>Internet radio</strong></td><td>Through LMS on a plain path of its own, FLAC first so usually no transcoding</td><td>Next track loads at the end</td></tr>
 </tbody></table>
 <p>Everything is addressed by URL, so nothing about your files needs to match between the two machines.</p>
-<p>Where a track is pre-queued, HQPlayer has the next one in its own playlist before the current ends and makes the join itself. A pre-queue HQPlayer is slow to acknowledge, or turns down outright, still reaches the next track — the bridge falls back to a normal load rather than losing it, and a stop at HQPlayer's own front end is told apart from the playlist simply running out. On the last route the next track loads when the current one finishes — about half a second, against roughly a second and a half of audio already in flight, so nothing is heard.</p>
+<p>Where a track is pre-queued, HQPlayer has the next one in its own playlist before the current ends and makes the join itself. A pre-queue HQPlayer is slow to acknowledge, or turns down outright, still reaches the next track — the bridge falls back to a normal load rather than losing it, and a stop at HQPlayer's own front end is told apart from the playlist simply running out. On the radio route the next track loads when the current one finishes — about half a second, against roughly a second and a half of audio already in flight, so nothing is heard.</p>
 <p><strong>ReplayGain</strong> is sent with the track, exactly as LMS calculated it — nothing scaled or trimmed, and a <em>boost</em> goes through in full. This covers streaming, where there are no tags, and beats letting HQPlayer read library tags itself, which it does at the moment playback starts and so misses the first tracks of a fresh album. LMS's choice between album and track gain is the one you get. A track LMS has no figure for is left completely alone. If you have HQPlayer's <strong>convolution gain compensation</strong> set, that applies on top — deliberately not cancelled out.</p>
 </section>
 <section id="volume">
