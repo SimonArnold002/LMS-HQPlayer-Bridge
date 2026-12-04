@@ -4,6 +4,30 @@ All notable changes to **HQPlayer Bridge** are recorded here. This file records
 what users receive: one entry per release published to `main`. Per-version
 development notes live in `CLAUDE.md`.
 
+## 1.0.54 — 2026-12-04
+
+TIDAL Hi-Res, HQPlayer's output shown in Material, and seeking that works on every route.
+
+### Improvements
+
+- **TIDAL Hi-Res plays.** HQPlayer cannot decode TIDAL's Hi-Res streams, so
+  they are not handed to it directly. LMS turns them into FLAC first, and
+  HQPlayer plays that at the track's full resolution. TIDAL at CD quality is
+  still fetched by HQPlayer straight from TIDAL.
+- **HQPlayer's output shown in Material.** Material now shows the rate and
+  bit depth HQPlayer actually outputs (for example 11289600 Hz / 1 bit for
+  DSD) as **Transcoded**, next to the **Source**. A change made in HQPlayer
+  mid-track shows within a second. Needs LMS 9.2 or later; earlier servers
+  don't show these fields.
+
+### Fixes
+
+- **Seeking in Qobuz and TIDAL tracks.** A seek in a track that HQPlayer
+  fetches straight from the service now stays on that direct stream.
+- **Seeking and gapless when LMS converts the stream.** When LMS has to
+  convert a stream into a format HQPlayer can play, seeking lands where you
+  asked, and the next track now joins without a gap.
+
 ## 1.0.40 — 2026-10-01
 
 A settings page for connecting to HQPlayer by IP address, a one-tap HQPlayer

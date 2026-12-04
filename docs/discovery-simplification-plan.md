@@ -1,6 +1,6 @@
 # Discovery: find it, add it, let the link keep it
 
-**Status: BUILT 2026-09-27, uncommitted, not verified live.** What was built, and its tests: CLAUDE.md, `DISCOVERY FINDS, THE LINK KEEPS`. Restarted from scratch 2026-09-27; the previous draft was discarded. Sections 4.5-4.7, 5 and 7 were rewritten the same day to Simon's rules as he gave them while it was built (two modes, off is off, a new address must answer), replacing the first draft's text rather than patching it.
+**Status: BUILT 2026-09-27, verified live 1.0.30-1.0.34, released in 1.0.40.** What was built, and its tests: the ledger, `DISCOVERY FINDS, THE LINK KEEPS`. Restarted from scratch 2026-09-27; the previous draft was discarded. Sections 4.5-4.7, 5 and 7 were rewritten the same day to Simon's rules as he gave them while it was built (two modes, off is off, a new address must answer), replacing the first draft's text rather than patching it.
 
 ## 1. The requirement
 
