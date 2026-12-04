@@ -126,6 +126,12 @@ sub initPlugin {
     Slim::Control::Request::addDispatch(
         [ 'hqplayerbridge', 'signalpath' ], [ 0, 1, 0, \&_signalPathQuery ] );
 
+    # A NOTIFICATION ONLY, as LMS's own `favorites changed`: a player's
+    # HQPlayer output changed (Player::_reportOutput), so LMS re-runs that
+    # player's status subscriptions and Material shows it.
+    Slim::Control::Request::addDispatch(
+        [ 'hqplayerbridge', 'output' ], [ 1, 0, 0, undef ] );
+
     # A disconnected player can now be FORGOTTEN from LMS - `client forget`
     # refuses a connected one, and these used to read connected for ever. When
     # that happens the bridge lets go too, or its control link would go on
@@ -1493,7 +1499,6 @@ sub _create {
     );
 
     $client->hqControl($ctl);
-    $client->hqInstance($inst);
 
     $bridges{$id} = {
         instance => $inst,

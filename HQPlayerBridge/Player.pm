@@ -41,8 +41,8 @@ use Plugins::HQPlayerBridge::Stream;
 # per-player state has to be a declared accessor.  ('rw' switches on argument
 # count, @_ == 2, so storing 0 and undef both work correctly.)
 __PACKAGE__->mk_accessor( 'rw', qw(
-    hqControl hqInstance
-    hqTier hqRate hqBits hqMime hqPathData hqTransport hqEngine hqProduct
+    hqControl
+    hqTier hqRate hqBits hqMime hqPathData hqTransport
     hqStarted hqExpectStop hqPosition hqLastStatus hqSeekOffset
     hqWanted hqReconcile hqForeign hqVolDb hqVolMin hqVolMax
     hqVolSent hqVolSentAt
@@ -259,10 +259,34 @@ sub canDirectStream {
     # stay on tier 4, where LMS opens the socket and sees the headers itself.
     return 0 if $handler->can('handlesStreamHeaders');
 
-    my $direct =
-          $handler->can('canDirectStreamSong') ? eval { $handler->canDirectStreamSong( $client, $song ) }
-        : $handler->can('canDirectStream')     ? eval { $handler->canDirectStream( $client, $url ) }
-        :                                        undef;
+    # A SEEK OF THE TRACK ALREADY PLAYING DIRECT STAYS DIRECT (Simon,
+    # 2026-12-04: "If the initial stream is 5 it should seek to 5 nothing
+    # changes it got direct stream to start"). HQPlayer holds the whole file's
+    # url and seeks inside it (<Seek>, _queueTrack), so the header LMS's own
+    # policy wants for a byte seek is never needed here. The plugin is not
+    # asked again: it already said direct for this stream. Asking it was how
+    # a seek fell to tier 4 - Qobuz refused for the header, and TIDAL 1.11.0's
+    # own canDirectStreamSong (for DASH) hid the HTTPS policy the old
+    # bypass looked for. Only the SAME stream (its url is what HQPlayer was
+    # given) and only while tier 5 is playing; anything else is decided below.
+    my $seekUrl = eval { $song->seekdata ? $song->streamUrl : undef };
+    if ( $seekUrl && ( $client->hqTier || 0 ) == 5 && $seekUrl eq ( $client->hqURL || '' ) ) {
+        main::INFOLOG && $log->is_info && $log->info(
+            $client->name . ": seek of the tier 5 stream - it stays direct ($url)" );
+        return $seekUrl;
+    }
+
+    my $direct;
+    my $checked = eval {
+        $direct = $handler->can('canDirectStreamSong') ? $handler->canDirectStreamSong( $client, $song )
+                : $handler->can('canDirectStream')     ? $handler->canDirectStream( $client, $url )
+                :                                        undef;
+        1;
+    };
+    if ( !$checked ) {
+        $log->error( $client->name . ": could not evaluate direct streaming eligibility: $@" );
+        return 0;
+    }
 
     return 0 unless $direct && !ref $direct;
 
@@ -352,6 +376,10 @@ sub closeStream {
     my $self = shift;
 
     Slim::Web::HTTP::forgetClient($self);
+
+    # A sized tier 4 stream is served by OUR writer, not LMS's (Stream.pm):
+    # its connections go here too.
+    Plugins::HQPlayerBridge::Stream->dropFor($self);
 
     @{ $self->chunks } = ();
 
@@ -553,9 +581,10 @@ sub _resolveURL {
     # URLs verbatim. It still does not follow a 302, so any URL handed to it
     # must be final.
     #
-    # This tier is NOT pre-queued for gapless: a client has one streaming
-    # socket, and arming a hand-over would move LMS on to the next song's source
-    # while HQPlayer is still pulling this one. _armNextTrack holds it instead.
+    # GAPLESS ON THIS TIER WAITS FOR THE STREAM TO BE WHOLE: a client has one
+    # streaming socket, and arming a hand-over moves LMS on to the next song's
+    # source. A sized FLAC stream (Stream.pm) is read to its end long before it
+    # plays out (freewheel), and from then _armNextTrack arms it as tier 5.
     $self->hqTier( 4 );
 
     my $url = Plugins::HQPlayerBridge::Stream->urlFor( $self, $base, $song );
@@ -1412,11 +1441,23 @@ sub _handOver {
     # until the hand-over actually happens hqTier still describes what is
     # playing.
     my $tier = $self->hqTier;
+
+    # The PLAYING track's stream (hqURL), read before _resolveURL moves on.
+    my $whole = Plugins::HQPlayerBridge::Stream->isWhole( $self, $self->hqURL );
+
     my $url  = $self->_resolveURL($song);
 
     my $newTier = $self->hqTier || 0;
 
-    if ( $newTier == 1 || $newTier == 3 || $newTier == 5 ) {
+    # A tier 4 next track rides HQPlayer's playlist like the rest once LMS's
+    # ONE stream is no longer needed by what is playing: a tier 1, 3 or 5 track
+    # never used it, and a tier 4 one has been read whole (see _armNextTrack).
+    # And only a stream our writer sizes (FLAC with a duration): an unsized one
+    # - a live station - would be opened by HQPlayer long before it plays.
+    my $streamFree = ( ( $tier || 0 ) != 4 ) || $whole;
+
+    if ( $newTier == 1 || $newTier == 3 || $newTier == 5
+        || ( $newTier == 4 && $streamFree && Plugins::HQPlayerBridge::Stream->canSize($song) ) ) {
         # Resolving the queued item must not change facts about the item still
         # playing. This matters when a playlist edit flushes the append before
         # hand-over: the replacement decision must still use the current
@@ -1425,7 +1466,8 @@ sub _handOver {
         return $self->_appendTrack( $url, $song, $newTier );
     }
 
-    # TIER 4 CANNOT RIDE HQPLAYER'S PLAYLIST, even though its urls ARE unique.
+    # A TIER 4 TRACK WHILE A TIER 4 STREAM IS STILL BEING READ CANNOT RIDE
+    # HQPLAYER'S PLAYLIST, even though its urls ARE unique.
     # A client has ONE streamingsocket and one songStreamController.  Appending
     # would have LMS resolve and OPEN the next song's source now, replacing the
     # controller that is currently feeding bytes down the socket HQPlayer is
@@ -1540,6 +1582,38 @@ sub _appendTrack {
 
 # Ask LMS for the next track.  Called when a track has just been confirmed
 # playing - at the start of a run, and again after each hand-over.
+# THE LATE ARM (2026-12-04, Simon: "we need to have contingency for this as
+# users will pause"). Asking LMS for the next track makes it OPEN that track's
+# source - and HQPlayer fetches a queued item only at the END of the one before
+# (MEASURED live 2026-12-04: tier 4 next items GET 4.5-5 min after queueing).
+# Opened at the start, the source sat unread for the rest of the track PLUS any
+# pause, and a source that drops an idle connection (Qobuz does - StreamDirect's
+# `A LONG PAUSE CUTS A QOBUZ TRACK`) would cut the next track short. So the next
+# track is asked for only once the playing one is within ARM_LEAD s of its end
+# (_secsLeft), checked on every PLAYING push (_onStatus): a pause before that
+# opens nothing, and the source waits ~ARM_LEAD s, not minutes. Where the
+# length is not known (radio, a controller with no playing song) it is asked
+# for at once, as before.
+use constant ARM_LEAD => 30;
+
+# Seconds left of the song LMS says is playing, or undef where that is not known.
+sub _secsLeft {
+    my $self = shift;
+
+    my $c = $self->controller or return undef;
+    return undef unless $c->can('playingSong') && $c->can('playingSongElapsed');
+
+    my $song = eval { $c->playingSong } or return undef;
+    my $dur  = eval { $song->duration } || 0;
+    return undef unless $dur > 0;
+
+    my $el = eval { $c->playingSongElapsed };
+    return undef unless defined $el;
+
+    my $left = $dur - $el;
+    return $left > 0 ? $left : 0;
+}
+
 sub _armNextTrack {
     my $self = shift;
 
@@ -1550,18 +1624,24 @@ sub _armNextTrack {
 
     return unless $self->hqControl;
 
+    # Not yet: see ARM_LEAD. The PLAYING pushes call this again.
+    my $left = $self->_secsLeft;
+    return if defined $left && $left > ARM_LEAD;
+
     # TIERS 1, 3 AND 5 can be pre-queued.  All three leave LMS out of the byte
     # path - tier 1 the original bytes, tier 3 an LMS transcode on the plugin's
     # own download route, tier 5 the service's own CDN url - so a second url
     # can be handed over while the first is still being read.
     #
-    # Tier 4 is not: it IS the byte path.  A client has one streamingsocket and
-    # one songStreamController, so arming there would move LMS on to the next
-    # song's source while HQPlayer is still pulling this one - see _handOver.
-    # Arming would still be SAFE (the track is simply held) but it would open
-    # that source minutes early for no gain.
+    # Tier 4 IS the byte path.  A client has one streamingsocket and one
+    # songStreamController, so arming moves LMS on to the next song's source -
+    # which is right only once HQPlayer has read THIS one to its end. A sized
+    # tier 4 stream (Stream.pm) gets there long before it plays out, in
+    # freewheel; Stream tells us (tier4StreamWhole) and we arm then, exactly as
+    # tier 5. Until then - and for an unsized stream, never - nothing is asked.
     my $tier = $self->hqTier || 0;
-    return unless $tier == 1 || $tier == 3 || $tier == 5;
+    return unless $tier == 1 || $tier == 3 || $tier == 5
+        || ( $tier == 4 && Plugins::HQPlayerBridge::Stream->isWhole( $self, $self->hqURL ) );
 
     my $c = $self->controller or return;
 
@@ -1579,6 +1659,29 @@ sub _armNextTrack {
         $self->name . ': asking LMS for the next track' . _ctlState($c) );
 
     $c->playerReadyToStream($self);
+
+    return;
+}
+
+# Stream.pm: every byte of tier 4 track $seq has been read from LMS. If that is
+# the track playing under our control, LMS may now move on: arm the next one
+# (one turn after the end, from Stream::_sourceEnded). A track not playing yet
+# is armed by _onStatus's start, which calls _armNextTrack too.
+sub tier4StreamWhole {
+    my ( $self, $seq ) = @_;
+
+    return unless ( $self->hqTier || 0 ) == 4;
+
+    # The PLAYING url's own number, parsed as Stream parses it - never a
+    # substring search, which `/5.` also finds in `http://5.1.2.3/...`.
+    my $playing = Plugins::HQPlayerBridge::Stream->seqOf( $self->hqURL );
+    return unless defined $playing && $playing == $seq;
+    return unless $self->hqStarted && $self->hqPlayAck && ( $self->hqWanted || '' ) eq 'play';
+
+    main::INFOLOG && $log->is_info && $log->info(
+        $self->name . ": tier 4 track $seq is whole - arming the next track" );
+
+    $self->_armNextTrack;
 
     return;
 }
@@ -1784,20 +1887,47 @@ sub _queueTrack {
             # seek at all: a transcode has no known length, so LMS answers
             # Accept-Ranges: none and there is no offset to apply.
             #
-            # Remember what we told HQPlayer to skip, because it reports an
-            # absolute position and playingSongElapsed adds startOffset on top
-            # - see songElapsedSeconds.
-            # Tier 5 is in the same position as tier 1: LMS is not in the byte
-            # path, so HQPlayer has to do the seeking itself.  Whether the
-            # service's CDN honours a range request is UNTESTED - if it does
-            # not, HQPlayer logs `clStreamReaderHTTP::Skip(): not seekable!`
-            # and starts from zero, which is at least visible.
+            # Tier 5 seeks inside HQPlayer too: LMS is not in the byte path
+            # (a direct seek, see canDirectStream). Verified on a Qobuz CDN
+            # 2026-11-30 (sought to 58 of 71s).
+            #
+            # THE CLOCK OFFSET DIFFERS. Tier 1 remembers what HQPlayer was told
+            # to skip and songElapsedSeconds subtracts it. Tier 5 keeps 0:
+            # HQPlayer reports the absolute position and LMS adds nothing, as
+            # Song::open sets startOffset only for a transcoder seek
+            # (canSeek == 2), never on a direct stream (LMS 9.2 source).
+            #
+            # A REFUSED SEEK IS NOT A FAILED LOAD. Play has been accepted and
+            # the track is playing; reporting it to LMS would skip a playable
+            # track (and three in a row stop the player). Only NO reply - the
+            # link - goes to _loadFailed.
             my $seekTier = $self->hqTier || 0;
 
             if ( $seek && $seek > 0 && ( $seekTier == 1 || $seekTier == 5 ) ) {
                 $self->_send( '<Seek position="' . int($seek) . '"/>',
-                    undef, { scope => 'track' } );
-                $self->hqSeekOffset( int($seek) );
+                    sub {
+                        my ( $result, $raw ) = @_;
+                        return if $self->_superseded( $gen, 'Seek' );
+                        return if $result;
+                        if ( defined $raw ) {
+                            $log->error( $self->name . ": HQPlayer refused Seek - the track plays on: $raw" );
+
+                            # FROM ITS START, SO THE CLOCK MUST SAY SO (review
+                            # 2026-12-04). LMS shows startOffset + our elapsed
+                            # (playingSongElapsed), and on tier 1 its File
+                            # handler set startOffset to the seek when it opened
+                            # the source: with our offset kept LMS showed the
+                            # seek point, frozen, for that many seconds; with
+                            # only ours cleared it would run that far ahead all
+                            # track. Both go to 0. Tier 5's are 0 already.
+                            $self->hqSeekOffset(0);
+                            eval { $song->startOffset(0) if $song && $song->can('startOffset'); 1 }
+                                or $log->warn( $self->name . ": could not reset the song's start offset: $@" );
+                            return;
+                        }
+                        $self->_loadFailed( 'no reply to Seek - control link lost', 1 );
+                    }, { scope => 'track' } );
+                $self->hqSeekOffset( $seekTier == 5 ? 0 : int($seek) );
             }
 
             # HQPlayer has accepted Play for THIS track, so any PLAYING it
@@ -2822,7 +2952,7 @@ sub _followVolume {
     #
     # If this is ever revisited, the trigger has to be something that means
     # "the endpoint re-registered" and nothing else - transport_serial is not
-    # that signal.  See the note in refreshInfo.
+    # that signal.
     main::INFOLOG && $log->is_info && $log->info(
         $self->name . ": volume changed outside LMS to ${db}dB - following" );
 
@@ -3501,6 +3631,19 @@ sub _onStatus {
             $self->_armNextTrack;
         }
 
+        # THE LATE ARM: every PLAYING push of a running track looks again, so
+        # the next track is asked for once this one is within ARM_LEAD s of its
+        # end (_armNextTrack decides; it returns at once if one is already up).
+        # No PLAYING push while paused, so a pause never opens the next source.
+        elsif ( $ack && $self->hqStarted && ( $self->hqWanted || '' ) eq 'play' ) {
+            $self->_armNextTrack;
+        }
+
+        # What HQPlayer sends the DAC, onto LMS's playing song - see
+        # _reportOutput. HERE, after _handedOver and the start above, so a
+        # track that started on this very push already is LMS's playing song.
+        $self->_reportOutput( $controller, $attrs, $meta );
+
         $controller->playerStatusHeartbeat($self);
     }
     elsif ( $state == HQP_PAUSED ) {
@@ -3607,7 +3750,9 @@ sub _onStatus {
             }
 
             # A track LMS handed over early that could NOT ride HQPlayer's own
-            # playlist - tier 4, see _handOver.  Load it now, the ordinary way.
+            # playlist - an unsized tier 4 one, or any tier 4 one while a tier 4
+            # stream was still being read, see _handOver.  Load it now, the
+            # ordinary way.
             # There is nothing to report to LMS: it has been streaming this
             # song since the hand-over, and the playerTrackStarted at the far
             # end of the load is what retires the one that just finished.
@@ -3675,6 +3820,79 @@ sub _onStatus {
     }
 
     return;
+}
+
+# WHAT HQPLAYER SENDS THE DAC, IN LMS'S NOW PLAYING (1.0.41, Simon 2026-11-20).
+#
+# LMS 9.2's status query says whether a stream is transcoded (is_transcoded)
+# and gives the stream's own samplerate and samplesize beside the track's;
+# Material shows the two as Source and Transcoded. LMS fills them from the
+# playing song, and for this player it only knows what IT streams to
+# HQPlayer, never what HQPlayer makes of it. So the song is given HQPlayer's
+# output from the <Status/> root: active_rate, and active_bits (1 for DSD,
+# e.g. "11289600 Hz / 1 bit SDM (DSD)" on the rig). No command is sent.
+#
+# NOT LMS's handleSampleAndBitrate hook (SqueezeDSP's route). LMS asks that
+# once, as it opens a TRANSCODE, before HQPlayer has played anything, and never
+# on tiers 1 and 5, which transcode nothing. HQPlayer's rate exists only once
+# it plays, so it is written here, on every tier, the same way.
+#
+# ONLY LMS's CURRENT track: HQPlayer has confirmed it (hqStarted) and this
+# push names it (its uri is hqURL, both compared without the query, which
+# HQPlayer strips). Stale pushes, HQPlayer's own playback and the link-back
+# reconcile return before the PLAYING branch that calls this.
+#
+# The song's stream FORMAT and BITRATE stay LMS's own: Stream.pm reads the
+# format to serve tier 4, and LMS sizes its buffer and radio-title delay from
+# the bitrate. LMS 9.2 on only: earlier servers show none of these fields.
+#
+# A CHANGE IS ANNOUNCED. Material reads the status by subscription, which LMS
+# re-runs on a notification for the player (0.3s later, merged with any other
+# in that window) or every 30s. At a track start LMS's own newsong is in the
+# same window, so this adds no refresh; a change made in HQPlayer mid-track
+# shows in 0.3s rather than 30s.
+sub _reportOutput {
+    my ( $self, $controller, $attrs, $meta ) = @_;
+
+    return unless _lmsShowsStream();
+    return unless $self->hqStarted;
+
+    my $uri = $meta ? $meta->{uri} : undef;
+    return unless defined $uri && $uri ne '';
+    return unless _stripQuery($uri) eq _stripQuery( $self->hqURL );
+
+    my $rate = Plugins::HQPlayerBridge::Control::pick( $attrs, 'active_rate' );
+    my $bits = Plugins::HQPlayerBridge::Control::pick( $attrs, 'active_bits' );
+    return unless defined $rate && $rate =~ /^[0-9]+$/ && $rate > 0;
+    return unless defined $bits && $bits =~ /^[0-9]+$/ && $bits > 0;
+    $rate += 0;
+    $bits += 0;
+
+    my $song = eval { $controller->playingSong } or return;
+
+    my $changed = eval {
+        my $was = join ',', map { defined $_ ? $_ : '' }
+            $song->transcoded, $song->samplerate, $song->samplesize;
+
+        $song->_transcoded(1);
+        $song->samplerate($rate);
+        $song->samplesize($bits);
+
+        $was ne "1,$rate,$bits";
+    };
+
+    Slim::Control::Request::notifyFromArray( $self, [ 'hqplayerbridge', 'output' ] )
+        if $changed;
+
+    return;
+}
+
+# LMS 9.2 or later: the first status query with is_transcoded and the stream's
+# own fields (Queries.pm, public/9.2). Read each time: a regex a second.
+sub _lmsShowsStream {
+    my ( $maj, $min ) = ( defined $::VERSION ? $::VERSION : '' ) =~ /^([0-9]+)\.([0-9]+)/;
+    return 0 unless defined $min;
+    return ( $maj > 9 || ( $maj == 9 && $min >= 2 ) ) ? 1 : 0;
 }
 
 
@@ -3838,7 +4056,9 @@ sub songElapsedSeconds {
     # so if we hand back an absolute position after a seek the offset is
     # counted twice and LMS runs at double the real time.  Tier 1 seeks inside
     # HQPlayer, so subtract what we asked it to skip; tiers 3 and 4 never set
-    # it - one cannot seek and the other has the offset applied by LMS.
+    # it - one cannot seek and the other has the offset applied by LMS.  Tier 5
+    # also seeks inside HQPlayer but sets 0: on a direct stream LMS's
+    # startOffset stays 0, so the absolute position IS the elapsed time.
     my $t = $p - ( $self->hqSeekOffset || 0 );
 
     return $t > 0 ? $t : 0;
@@ -3916,18 +4136,11 @@ sub assertRepeatOff {
 sub refreshInfo {
     my $self = shift;
 
-    # The volume range does not come from here - GetInfo does not carry one.
-    # <VolumeRange/> does, on this same socket.  See refreshVolumeRange.
+    # The volume range: <VolumeRange/>, on this same socket (GetInfo carries
+    # none).  See refreshVolumeRange.
     $self->refreshVolumeRange;
 
     $self->assertRepeatOff;
-
-    $self->_send( '<GetInfo/>', sub {
-        my $attrs = shift or return;
-
-        $self->hqEngine( Plugins::HQPlayerBridge::Control::pick( $attrs, 'engine' ) );
-        $self->hqProduct( Plugins::HQPlayerBridge::Control::pick( $attrs, 'product' ) );
-    } );
 
     # GetTransport answers with a bare numeric id (e.g. value="240") and no
     # device name.  Verified 2026-08-26: the XML control API does not expose
