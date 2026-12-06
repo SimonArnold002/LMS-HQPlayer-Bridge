@@ -2171,6 +2171,38 @@ sub resume {
         return 1;
     }
 
+    # PLAY AFTER A PAUSE THAT REACHED HQPLAYER BETWEEN TRACKS: START THE NEXT
+    # TRACK, DO NOT RESUME. Captured 2026-12-06 14:26:09 (Qobuz 192k -> 44.1k,
+    # LMS's pause landing 25 ms after HQPlayer's `End of track`):
+    #
+    #   14:26:09.408  state=2 track=1 track_serial=74   <- A finished (stamp 73)
+    #   hqplayerd:    Idle for tail, Pause, Play (-1/1)  <- that Play is not ours
+    #   14:26:09.618  state=1 track=0 track_serial=75
+    #   14:26:09.828  state=1 track=1 track_serial=75 position=0  <- back on A
+    #
+    # A <Pause/> reaching HQPlayer after it has finished a track sends it BACK
+    # to that track's start, paused, and a <Play/> then replays it - heard at
+    # 13:59 and 14:26. HQPlayer finishes a track while its own position still
+    # shows about 1 s to go, so a pause "2 s before the end" in LMS can land
+    # there. With the hand-over marked `ended` (_onStatus), play loads the track
+    # LMS handed over instead - the held-load path: LMS is already streaming
+    # it, and its playerTrackStarted retires the finished one.
+    #
+    # ONLY LMS's own play after a pause (hqWanted 'pause'): the "resumed outside
+    # LMS" follow sets 'play' BEFORE the controller calls in here, so HQPlayer's
+    # own moves are never answered with a load.
+    my $held = $self->hqNext;
+
+    if ( $held && $held->{ended} && ( $self->hqWanted || '' ) eq 'pause' ) {
+        main::INFOLOG && $log->is_info && $log->info( $self->name
+            . ': play after a pause that reached HQPlayer between tracks - starting the next track'
+                . _ctlState( $self->controller ) );
+
+        $self->_startTrack( $held->{song}, $held->{seek} );
+
+        return 1;
+    }
+
     $self->_send('<Play/>') unless ( $self->hqWanted || '' ) eq 'play';
     $self->hqWanted('play');
 
@@ -3562,6 +3594,17 @@ sub _onStatus {
     my $fromSerial = ( $held && defined $held->{serial} ) ? $held->{serial} : $seenSerial;
 
     my $cursorMoved = defined $serial && defined $fromSerial && $serial > $fromSerial;
+
+    # HQPLAYER HAS FINISHED THE PLAYING TRACK - remembered ON the hand-over.
+    #
+    # The first push with the cursor past the hand-over's stamp is HQPlayer's
+    # `End of track` / `Next`. The mark lives on the handed-over item, so it
+    # goes with it: B entered (_handedOver), a load, a seek, a stop, a playlist
+    # edit (flush). Only resume() reads it. LATCHED, never recounted: a pause
+    # that reaches HQPlayer in its gap between tracks makes it step the cursor
+    # AGAIN, back onto the finished track (captured 2026-12-06 14:26:09, stamp
+    # 73 -> 74 at the end -> 75 back on A) - see resume().
+    $held->{ended} = 1 if $held && defined $held->{serial} && $cursorMoved;
 
     $self->hqTrackSerial($serial) if defined $serial;
 
