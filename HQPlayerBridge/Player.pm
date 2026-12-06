@@ -63,8 +63,24 @@ use constant STATUS_WATCHDOG => 10;
 # How long a stop is held before it is reported as the end of the playlist, and
 # ONLY while a hand-over is queued.  A gapless track boundary shows up as a
 # transient state 0 that is byte-identical to a real one - see the end-of-track
-# branch in _onStatus.  Observed at ~2s on engine 6.0.4; 3 gives it room.
-use constant END_GRACE => 3;
+# branch in _onStatus.  Observed at ~2s on engine 6.0.4: HQPlayer's own
+# `Idle for tail` (2 s on the rig) then `Engine reinit` at a rate change,
+# 2.07-2.31 s measured 2026-12-06.
+#
+# 10 s, NOT 3 (Simon 2026-12-06, "can we just up the timer"): HQPlayer looks
+# after the DAC, and its own DAC resync can add to that pause. Expiry reloads
+# the held track with Stop/PlaylistClear/PlaylistAdd/Play, so a wait shorter
+# than HQPlayer's pause CUTS THE RESYNC OFF and restarts the track. A normal
+# boundary is no slower: the wait ends at the PLAYING push that starts B.
+#
+# NEVER ABOVE STATUS_WATCHDOG (pinned in t_player.pl). Every <Status/>, the
+# watchdog's own reply included, reaches _onStatus, and a stopped push re-arms
+# this wait. The watchdog asks only after STATUS_WATCHDOG seconds of silence
+# counted from the stop push itself, so at or below it this wait's FIRST
+# expiry always comes first; above it, a stopped HQPlayer answering the
+# watchdog would put the expiry off again and again. (Not a re-armed wait:
+# see the paused case in _endOfStream.)
+use constant END_GRACE => 10;
 
 # How long after a track is confirmed playing a state 0 is treated as start-up
 # noise rather than the end.  A tier 4 stream goes through LMS's transcoder, so
@@ -1483,7 +1499,10 @@ sub _handOver {
     main::INFOLOG && $log->is_info && $log->info(
         $self->name . ': the next track is tier 4 - holding it for a normal load at end of track' );
 
-    $self->hqNext( { mode => 'load', song => $song, seek => $seek } );
+    # The cursor as it stands at the hold, as _appendTrack stamps it: the stop
+    # at the end of THIS track is measured from it (see $fromSerial in
+    # _onStatus), so a step that lands one push early is still a step.
+    $self->hqNext( { mode => 'load', song => $song, seek => $seek, serial => $self->hqTrackSerial } );
 
     return 1;
 }
@@ -1505,7 +1524,9 @@ sub _appendTrack {
     # THE CURSOR AS IT STANDS AT THE APPEND, so the end-of-track path can ask
     # whether HQPlayer ever ENTERED this item.  See _endOfStream: one advance
     # since this moment is the item being stepped over at the end of the list,
-    # two is the item having been entered and played through.
+    # two is the item having been entered and played through.  And the stop at
+    # the end of the PLAYING track is measured from it ($fromSerial in
+    # _onStatus), because the step can land in the push before that stop.
     $self->hqNext( {
         mode  => 'queue', url => $url, song => $song, acked => 0,
         tier  => $tier, art => $item{art}, serial => $self->hqTrackSerial,
@@ -3511,11 +3532,36 @@ sub _onStatus {
 
     $serial = undef unless defined $serial && $serial =~ /^\d+$/;
 
-    # Compared BEFORE it is stored: the blanked push already carries the NEW
+    # Compared BEFORE it is stored: the blanked push may already carry the NEW
     # value, so storing first would erase the very difference being tested.
     my $seenSerial = $self->hqTrackSerial;
 
-    my $cursorMoved = defined $serial && defined $seenSerial && $serial > $seenSerial;
+    # ...BUT WITH A NEXT TRACK HANDED OVER, MEASURED FROM THE HAND-OVER, NOT
+    # FROM THE PREVIOUS PUSH. The cursor does NOT always step in the stopped
+    # push. HQPlayer steps it at `End of track` / `Next`, and the stop is its
+    # `Idle for tail`, a moment later; a push in between carries the new value
+    # while still reporting PLAYING the old track. Captured on the rig
+    # 2026-12-06, a Qobuz 44.1k -> 48k boundary, HQPlayer logging
+    # `End of track` + `Next` at 12:06:44 and `Idle for tail` at 12:06:45:
+    #
+    #   12:06:44.455  state=2 track=3 track_serial=14   <- A playing
+    #   12:06:44.870  state=2 track=3 track_serial=15   <- still A, cursor moved
+    #   12:06:45.080  state=0 track=0 track_serial=15   <- the stop: "unchanged"
+    #   12:06:47.391  state=2 track=4 track_serial=15   <- B playing
+    #
+    # Against the previous push that stop read as ABANDONED: LMS was stopped
+    # and HQPlayer detached while it went on to play B - LMS frozen on A. The
+    # same pair 12 minutes earlier had the step IN the stopped push and handed
+    # over; which push carries it is luck. The cursor as it stood when the next
+    # track was handed over (the stamp _appendTrack and _handOver put on
+    # hqNext, while that track was still playing) is the same value whichever
+    # push the step lands in. Nothing handed over, or nothing stamped: the
+    # previous push, exactly as before.
+    my $held = $self->hqNext;
+
+    my $fromSerial = ( $held && defined $held->{serial} ) ? $held->{serial} : $seenSerial;
+
+    my $cursorMoved = defined $serial && defined $fromSerial && $serial > $fromSerial;
 
     $self->hqTrackSerial($serial) if defined $serial;
 
@@ -3537,8 +3583,9 @@ sub _onStatus {
     # played, and reported the end of the playlist instead of loading it -
     # which is exactly the mid-album stop 0.2.82 was written to remove.
     #
-    # $seenSerial and $cursorMoved are still taken BEFORE the store, so the
-    # stop classification below is unchanged. DO NOT MOVE THIS BACK DOWN.
+    # $seenSerial, $fromSerial and $cursorMoved are still taken BEFORE the
+    # store - and $fromSerial before _handedOver can clear hqNext - so the stop
+    # classification below is unchanged. DO NOT MOVE THIS BACK DOWN.
 
     $self->_handedOver( $track, $meta ) if $self->hqNext;
 
@@ -3735,7 +3782,13 @@ sub _onStatus {
             # that genuinely RAN OUT moves the cursor, so this branch cannot
             # fire at a real end of track and the held load still runs there
             # exactly as it did before.
-            if ( defined $serial && defined $seenSerial && !$cursorMoved ) {
+            #
+            # "Did not move" is measured from the HAND-OVER when there is one
+            # ($fromSerial): at a boundary the step can land in the PLAYING
+            # push just before this one, and against that push a track that
+            # RAN OUT reads as abandoned - LMS stopped while HQPlayer played
+            # the next track (captured 2026-12-06, see $fromSerial).
+            if ( defined $serial && defined $fromSerial && !$cursorMoved ) {
 
                 main::INFOLOG && $log->is_info && $log->info( $self->name
                     . ': stopped outside LMS part way through the track - following'
@@ -3912,6 +3965,27 @@ sub _endOfStream {
 
     return unless $self->hqStarted;
 
+    # LMS PAUSED DURING THE WAIT: SEND HQPLAYER NOTHING, LOOK AGAIN LATER.
+    # pause() sends <Pause/> and sets hqWanted, but nothing cancels this timer,
+    # and every branch below either LOADS a track (Stop/PlaylistClear/
+    # PlaylistAdd/Play - HQPlayer playing under a paused LMS, the outcome the
+    # ledger's `A PAUSE ON A BOUNDARY BLIP IS DECLINED` calls the path 1.0.37
+    # closed) or reports the end to a paused controller. The window is the
+    # whole wait, 10 s since END_GRACE went up. Re-armed rather than dropped,
+    # so a play in LMS BEFORE the watchdog speaks still ends the wait:
+    # HQPlayer starting B (its PLAYING push cancels this) or, failing that,
+    # this expiry. A pause held longer does NOT: the re-armed timer runs from
+    # this expiry, but the watchdog counts from the last push, so its reply
+    # (state 0, LMS paused) can come first, take the stopped-while-paused
+    # branch in _onStatus and detach - the next play then reloads LMS's track
+    # from its start (`A PAUSE ON A BOUNDARY BLIP IS DECLINED`); this timer then
+    # finds hqStarted clear and returns. A stop or a skip in LMS cancels it
+    # through _newGeneration, as before.
+    if ( ( $self->hqWanted || '' ) eq 'pause' ) {
+        Slim::Utils::Timers::setTimer( $self, Time::HiRes::time() + END_GRACE, \&_endOfStream );
+        return;
+    }
+
     # THE HAND-OVER MAY HAVE BEEN DEMOTED WHILE THIS TIMER RAN.
     #
     # The grace period is armed for a hand-over that has NOT acknowledged yet
@@ -3930,8 +4004,9 @@ sub _endOfStream {
     #
     # THERE IS NO SECOND CHANCE ELSEWHERE.  The held-track branch in _onStatus
     # only runs on a fresh state 0, and a stopped instance says nothing at all
-    # until the watchdog speaks STATUS_WATCHDOG seconds later - long after this
-    # END_GRACE timer has fired.
+    # until the watchdog speaks STATUS_WATCHDOG seconds later - no earlier than
+    # this END_GRACE timer's FIRST expiry (END_GRACE <= STATUS_WATCHDOG). A
+    # timer re-armed by the paused case above has no such ordering.
     #
     # Nothing is reported to LMS here, for the same reason the _onStatus branch
     # reports nothing: LMS has been streaming this song since the hand-over,
