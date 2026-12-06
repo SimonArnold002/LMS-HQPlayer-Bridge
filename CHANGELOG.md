@@ -4,6 +4,26 @@ All notable changes to **HQPlayer Bridge** are recorded here. This file records
 what users receive: one entry per release published to `main`. Per-version
 development notes live in `CLAUDE.md`.
 
+## 1.0.56 — 2026-12-06
+
+Track changes that stay in step, and a pause at the end of a track that
+resumes on the next one.
+
+### Fixes
+
+- **LMS follows a sample-rate change between streaming tracks.** When the
+  next Qobuz or TIDAL track had a different sample rate, HQPlayer moved on
+  to it but LMS could stay on the previous track and stop. LMS now follows
+  HQPlayer into the next track.
+- **More time for the output to settle between tracks.** The bridge now
+  waits up to 10 seconds, instead of 3, for HQPlayer to start the next
+  track, so the next track is no longer reloaded when the output takes more
+  than 3 seconds to settle.
+- **Pausing as a track ends.** A pause pressed in the last moment of a track
+  could reach HQPlayer just after it finished. HQPlayer then went back to
+  the start of that track, and play replayed it. Play now starts the next
+  track. A pause anywhere else resumes where it left off, as before.
+
 ## 1.0.54 — 2026-12-04
 
 TIDAL Hi-Res, HQPlayer's output shown in Material, and seeking that works on every route.
