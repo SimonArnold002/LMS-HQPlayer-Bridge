@@ -54,6 +54,7 @@ __PACKAGE__->mk_accessor( 'rw', qw(
 
 my $log        = logger('plugin.hqplayerbridge');
 my $serverPrefs = preferences('server');
+my $prefs       = preferences('plugin.hqplayerbridge');
 
 # <Status/> is a SUBSCRIBE, not a poll: one is enough, after which HQPlayer
 # streams status at roughly 1/s on its own.  So we never poll - we only keep a
@@ -630,21 +631,18 @@ sub _resolveURL {
 # mixed-channel note). Making the append start playback is a behaviour change,
 # not an explicitness fix, so it is not made here.
 #
-# FREEWHEEL IS ON. It makes the reader fetch a track as fast as it can rather
-# than at playback rate, and it is Signalyst's default on new installations -
-# Simon's install predates that, so it is off on every surface here
-# (`<upnp freewheel="0"/>`, no HQPLAYER_STREAM_FREEWHEEL, and we never sent the
-# attribute). The point of it is riding out network trouble, which matters for
-# tiers 4 and 5.
-#
-# It also has to be watched against the early-advance problem: fetch-fast is the
-# condition tier 1 already runs under, and tier 1 is the tier that reports
-# `End of track` 2-7s before the audio ends. If freewheel spreads that to the
-# other tiers, this is where to look first.
-use constant HQP_FREEWHEEL => 1;
+# Freewheel: HQPlayer fetches the whole track as fast as it can. Always on for
+# streaming, to ride out network trouble. For local files (tiers 1 and 3) it is
+# the settings page's choice: a big DSD file can swamp a slow network.
+sub _freewheel {
+    my $tier = shift || 0;
+
+    return 1 unless $tier == 1 || $tier == 3;
+    return $prefs->get('local_freewheel') ? 1 : 0;
+}
 
 sub _addAttrs {
-    my ( $self, $url, $queued ) = @_;
+    my ( $self, $url, $queued, $tier ) = @_;
 
     my $e = \&Plugins::HQPlayerBridge::Control::escape;
 
@@ -656,7 +654,7 @@ sub _addAttrs {
         # match the vendor rather than as a request we know is not honoured.
         'clear="0"',
         'start="0"',
-        'freewheel="' . HQP_FREEWHEEL . '"';
+        'freewheel="' . _freewheel($tier) . '"';
 }
 
 # Build the <metadata/> child that rides along with PlaylistAdd.
@@ -1557,7 +1555,7 @@ sub _appendTrack {
     # with no state 0 between the tracks.  We get the whole feature and the
     # daemon lives.
     $self->_send(
-        '<PlaylistAdd ' . $self->_addAttrs( $url, 0 ) . '>' . $meta . '</PlaylistAdd>',
+        '<PlaylistAdd ' . $self->_addAttrs( $url, 0, $tier ) . '>' . $meta . '</PlaylistAdd>',
         sub {
             # TRAP: ($attrs, $raw), not ($res, $err) - see _queueTrack.
             my ( $res, $raw ) = @_;
@@ -1820,7 +1818,7 @@ sub _queueTrack {
     $self->_send( '<PlaylistClear/>', undef, { scope => 'track' } );
 
     $self->_send(
-        '<PlaylistAdd ' . $self->_addAttrs( $url, 0 ) . '>'
+        '<PlaylistAdd ' . $self->_addAttrs( $url, 0, $self->hqTier ) . '>'
       . $meta
       . '</PlaylistAdd>',
         sub {

@@ -31,6 +31,13 @@
 <textarea name="pref_addresses" rows="3" cols="40" placeholder="192.168.1.20, 192.168.1.21" style="width:100%;max-width:28em;" [% IF hqp_auto %]disabled="disabled"[% END %]>[% hqp_addresses | html %]</textarea>
 [% END %]
 
+[% WRAPPER setting title="PLUGIN_HQPLAYER_FREEWHEEL_TITLE" desc="PLUGIN_HQPLAYER_FREEWHEEL_DESC" %]
+<div>
+  <label><input type="radio" name="pref_local_freewheel" value="1" [% IF hqp_freewheel %]checked="checked"[% END %]> [% 'PLUGIN_HQPLAYER_ON' | string %]</label><br>
+  <label><input type="radio" name="pref_local_freewheel" value="0" [% IF !hqp_freewheel %]checked="checked"[% END %]> [% 'PLUGIN_HQPLAYER_OFF' | string %]</label>
+</div>
+[% END %]
+
 [%# THE "CHECKING" LINE. A save that ADDS an address waits for HQPlayer to
     answer there (up to Control's 5s connect timeout, kept on purpose for slow
     networks) and the server can send nothing until it has - so the page says

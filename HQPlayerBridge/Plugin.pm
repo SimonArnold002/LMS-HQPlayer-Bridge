@@ -71,9 +71,13 @@ my $log = Slim::Utils::Log->addLogCategory({
     'description'  => 'PLUGIN_HQPLAYER_BRIDGE',
 });
 
-# The settings page's two prefs. The default mode is Addresses::AUTO_DEFAULT.
+# The settings page's prefs. The default mode is Addresses::AUTO_DEFAULT.
 my $prefs = preferences('plugin.hqplayerbridge');
-$prefs->init( { addresses => '', autodiscover => Plugins::HQPlayerBridge::Addresses::AUTO_DEFAULT() } );
+$prefs->init( {
+    addresses       => '',
+    autodiscover    => Plugins::HQPlayerBridge::Addresses::AUTO_DEFAULT(),
+    local_freewheel => 1,
+} );
 
 # id => { instance => {...}, control => $ctl, client => $client }
 my %bridges;

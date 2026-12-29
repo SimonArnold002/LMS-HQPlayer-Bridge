@@ -4,6 +4,19 @@ All notable changes to **HQPlayer Bridge** are recorded here. This file records
 what users receive: one entry per release published to `main`. Per-version
 development notes live in `CLAUDE.md`.
 
+## 1.0.57 — 2026-12-29
+
+A setting for local files that drop out on a slow or busy network.
+
+### Improvements
+
+- **Freewheel for local files, On or Off.** HQPlayer normally fetches each
+  track as fast as it can. With large files such as DSD, that can strain a
+  slow or busy network and cause dropouts. The new setting, on the plugin's
+  settings page, turns it off for your own music files. It starts as On, so
+  nothing changes unless you turn it off, and streaming services always keep
+  it on.
+
 ## 1.0.56 — 2026-12-06
 
 Track changes that stay in step, and a pause at the end of a track that
