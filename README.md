@@ -76,6 +76,8 @@ sudo systemctl restart lyrionmusicserver
 - **With addresses only, an HQPlayer whose address changes isn't followed.** Update its address in the box, or give that machine a fixed address.
 - **Your choice is kept when the plugin updates.** An update never switches you back to automatic or clears your list.
 
+**If local files drop out on your network**, set **Freewheel for local files** to **Off**. HQPlayer then stops fetching your own files as fast as it can, which helps most with large files such as DSD. Streaming services are not affected.
+
 ---
 
 ## Restarting HQPlayer from LMS (optional)
