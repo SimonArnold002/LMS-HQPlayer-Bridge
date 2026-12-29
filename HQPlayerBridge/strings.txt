@@ -184,3 +184,15 @@ PLUGIN_HQPLAYER_ADDR_EMPTY
 
 PLUGIN_HQPLAYER_ADDR_FOUND
 	EN	Saved: HQPlayer '%s' answered at %s.
+
+PLUGIN_HQPLAYER_FREEWHEEL_TITLE
+	EN	Freewheel for local files
+
+PLUGIN_HQPLAYER_FREEWHEEL_DESC
+	EN	Turn off if local files drop out on your network.
+
+PLUGIN_HQPLAYER_ON
+	EN	On
+
+PLUGIN_HQPLAYER_OFF
+	EN	Off

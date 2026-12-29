@@ -57,8 +57,9 @@ sub name { Slim::Web::HTTP::CSRF->protectName('PLUGIN_HQPLAYER_BRIDGE') }
 sub page { Slim::Web::HTTP::CSRF->protectURI('plugins/HQPlayerBridge/settings/basic.html') }
 
 # The base class saves these one at a time; Plugin::_settingsChanged waits
-# until both are stored before acting, so their order does not matter.
-sub prefs { return ( $prefs, qw(addresses autodiscover) ) }
+# until both address prefs are stored before acting, so their order does not
+# matter. local_freewheel is read when a track is sent (Player::_freewheel).
+sub prefs { return ( $prefs, qw(addresses autodiscover local_freewheel) ) }
 
 sub handler {
     my ( $class, $client, $params, $callback, @args ) = @_;
@@ -68,9 +69,12 @@ sub handler {
         if ( !defined $params->{hqp_form} ) {
             # Not the real form (a partial POST): keep what is stored rather
             # than blanking the box or changing the mode.
-            $params->{"pref_$_"} = $prefs->get($_) for qw(addresses autodiscover);
+            $params->{"pref_$_"} = $prefs->get($_) for qw(addresses autodiscover local_freewheel);
             return $class->SUPER::handler( $client, $params, $callback, @args );
         }
+
+        # On unless "0" (off) was posted.
+        $params->{pref_local_freewheel} = ( $params->{pref_local_freewheel} // '' ) eq '0' ? 0 : 1;
 
         # The radio posts "1" (automatic) or "0" (addresses only). Anything
         # else - nothing posted at all included - is the default
@@ -279,10 +283,12 @@ sub beforeRender {
         # no addresses to check - so a refused page is always addresses-only.
         $params->{hqp_addresses} = $params->{hqp_typed};
         $params->{hqp_auto}      = 0;
+        $params->{hqp_freewheel} = $params->{pref_local_freewheel};
     }
     else {
         $params->{hqp_addresses} = $prefs->get('addresses') // '';
         $params->{hqp_auto}      = $wasAuto;
+        $params->{hqp_freewheel} = $prefs->get('local_freewheel');
     }
 
     # The addresses already SAVED - what handler() compares against to decide
